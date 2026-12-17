@@ -50,7 +50,7 @@ class PaymentExternalSystemAdapterImpl(
     )
     private data class Outcome(val attempt: PaymentAttempt, val reason: String?)
 
-    // At 1000 rps the case's 50-second budget bounds useful waiting to 50,000 requests.
+    // При 1000 запросах/с за отведённые 50 секунд может накопиться до 50 000 запросов.
     private val pending = LinkedBlockingQueue<Pending>(50_000)
     private val active = AtomicInteger()
     private val limiter = SlidingWindowRateLimiter(properties.rateLimitPerSec.toLong(), Duration.ofSeconds(1))
@@ -84,7 +84,7 @@ class PaymentExternalSystemAdapterImpl(
             }
             request.result
         }.thenApplyAsync({ outcome ->
-            // Persist every outcome before completing the attempt or starting a retry.
+            // Сохраняем результат каждой попытки перед её завершением или запуском повтора.
             paymentESService.update(paymentId) {
                 it.logProcessing(outcome.attempt.success, now(), request.transactionId, reason = outcome.reason)
             }
@@ -104,7 +104,7 @@ class PaymentExternalSystemAdapterImpl(
             if (active.get() >= properties.parallelRequests || !limiter.tick()) return
             pending.poll()
             active.incrementAndGet()
-            // Admission limits apply to the actual HTTP call, after blocking database work.
+            // Проверяем ограничения непосредственно перед HTTP-вызовом, после работы с БД.
             val attempt = try {
                 send(next, next.transactionId, minOf(timeoutMillis, remaining))
             } catch (error: Exception) {

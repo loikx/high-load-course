@@ -12,7 +12,7 @@ import java.util.concurrent.TimeUnit
 
 @Component
 class PaymentExecutors(registry: MeterRegistry) {
-    // JDBC is blocking, so keep it away from HTTP completion and scheduling threads.
+    // JDBC-вызовы блокируют поток, поэтому выполняем их отдельно от обработки HTTP-ответов и планировщика.
     val events = ThreadPoolExecutor(
         96, 96, 0, TimeUnit.MILLISECONDS, LinkedBlockingQueue(50_000),
         NamedThreadFactory("payment-events"), ThreadPoolExecutor.AbortPolicy()
