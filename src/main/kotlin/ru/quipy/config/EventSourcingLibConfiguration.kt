@@ -1,6 +1,7 @@
 package ru.quipy.config
 
 import jakarta.annotation.PostConstruct
+import org.eclipse.jetty.server.ServerConnector
 import org.eclipse.jetty.http2.server.HTTP2CServerConnectionFactory
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Autowired
@@ -71,7 +72,9 @@ class EventSourcingLibConfiguration {
         val jettyServletWebServerFactory = JettyServletWebServerFactory()
 
         val c = JettyServerCustomizer {
-            (it.connectors[0].getConnectionFactory("h2c") as HTTP2CServerConnectionFactory).maxConcurrentStreams = 10_000_000
+            val connector = it.connectors[0] as ServerConnector
+            connector.acceptQueueSize = 2000
+            (connector.getConnectionFactory("h2c") as HTTP2CServerConnectionFactory).maxConcurrentStreams = 10_000_000
         }
 
         jettyServletWebServerFactory.serverCustomizers.add(c)

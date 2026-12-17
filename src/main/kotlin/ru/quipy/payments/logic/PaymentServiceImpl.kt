@@ -2,54 +2,58 @@ package ru.quipy.payments.logic
 
 import io.micrometer.core.instrument.Counter
 import io.micrometer.core.instrument.MeterRegistry
-import org.slf4j.LoggerFactory
-import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.stereotype.Service
-import ru.quipy.common.utils.NamedThreadFactory
-import ru.quipy.core.EventSourcingService
-import ru.quipy.payments.api.PaymentAggregate
-import java.time.Duration
-import java.util.*
-import java.util.concurrent.Executors
-import java.util.concurrent.locks.ReentrantLock
-import kotlin.concurrent.withLock
-
+import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 
 @Service
 class PaymentSystemImpl(
     private val paymentAccounts: List<PaymentExternalSystemAdapter>,
-    private val meterRegistry: MeterRegistry
+    private val meterRegistry: MeterRegistry,
+    private val executors: PaymentExecutors,
 ) : PaymentService {
-    companion object {
-        val logger = LoggerFactory.getLogger(PaymentSystemImpl::class.java)
-    }
+    private val successCounter = Counter.builder("http_request_success_pay")
+        .description("Counts the number of success pays").register(meterRegistry)
+    private val failCounter = Counter.builder("http_request_fail_pay")
+        .description("Counts the number of fail pay").register(meterRegistry)
 
-    private val successCounter =
-        Counter.builder("http_request_success_pay").description("Counts the number of success pays").register(meterRegistry)
-
-    private val failCounter =
-        Counter.builder("http_request_fail_pay").description("Counts the number of fail pay").register(meterRegistry)
-
-    override fun submitPaymentRequest(paymentId: UUID, amount: Int, paymentStartedAt: Long, deadline: Long) {
-        for (account in paymentAccounts) {
-            for (i in 1..10) {
-                if (now() >= deadline) break
-                if (i > 1) {
-                    val delay = 10L * (i - 1)
-                    if (now() + delay >= deadline) break
-                    Thread.sleep(delay)
-                    if (now() >= deadline) break
-                    meterRegistry.counter("payment_retries", "account", account.name()).increment()
-                }
-                val res = account.performPaymentAsync(paymentId, amount, paymentStartedAt, deadline)
-                if (res.success) {
+    override fun submitPaymentRequest(
+        paymentId: UUID, amount: Int, paymentStartedAt: Long, deadline: Long
+    ): CompletableFuture<PaymentAttempt> {
+        val accounts = paymentAccounts.filter { it.isEnabled() }
+        fun attempt(accountIndex: Int, number: Int): CompletableFuture<PaymentAttempt> {
+            if (accountIndex >= accounts.size || now() >= deadline) {
+                return CompletableFuture.completedFuture(PaymentAttempt(false))
+            }
+            val account = accounts[accountIndex]
+            return account.performPaymentAsync(paymentId, amount, paymentStartedAt, deadline).thenCompose { result ->
+                if (result.success) {
                     successCounter.increment()
-                    break
+                    CompletableFuture.completedFuture(result)
                 } else {
                     failCounter.increment()
-                    if (!res.retryable) break
+                    if (!result.retryable || number >= 10) {
+                        attempt(accountIndex + 1, 1)
+                    } else {
+                        val delay = 10L * number
+                        if (now() + delay >= deadline) return@thenCompose CompletableFuture.completedFuture(result)
+                        val retry = CompletableFuture<PaymentAttempt>()
+                        executors.scheduler.schedule({
+                            if (now() >= deadline) {
+                                retry.complete(result)
+                            } else {
+                                meterRegistry.counter("payment_retries", "account", account.name()).increment()
+                                attempt(accountIndex, number + 1).whenComplete { value, error ->
+                                    if (error != null) retry.completeExceptionally(error) else retry.complete(value)
+                                }
+                            }
+                        }, delay, TimeUnit.MILLISECONDS)
+                        retry
+                    }
                 }
             }
         }
+        return attempt(0, 1)
     }
 }
